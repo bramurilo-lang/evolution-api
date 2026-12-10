@@ -3009,7 +3009,7 @@ export class BaileysStartupService extends ChannelStartupService {
     throw new BadRequestException('Type not found');
   }
 
-  public async statusMessage(data: SendStatusDto, file?: any)const codesToNotReconnect = [DisconnectReason.loggedOut, Disconn {
+  public async statusMessage(data: SendStatusDto, file?: any) {
     const mediaData: SendStatusDto = { ...data };
 
     if (file) mediaData.content = file.buffer.toString('base64');
