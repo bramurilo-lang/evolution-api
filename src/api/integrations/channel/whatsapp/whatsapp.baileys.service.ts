@@ -2142,6 +2142,14 @@ export class BaileysStartupService extends ChannelStartupService {
 
             if (events['message-receipt.update']) {
               const payload = events['message-receipt.update'] as MessageUserReceiptUpdate[];
+              const saveData = this.configService.get<Database>('DATABASE').SAVE_DATA;
+              if (!settings?.groupsIgnore && saveData.MESSAGE_UPDATE && (saveData.NEW_MESSAGE || saveData.HISTORIC)) {
+                try {
+                  await this.saveOutgoingGroupReceipts(payload);
+                } catch (error) {
+                  this.logger.error(`Could not persist outgoing group receipts: ${error.message}`);
+                }
+              }
               const remotesJidMap: Record<string, number> = {};
 
               for (const event of payload) {
@@ -5257,6 +5265,60 @@ export class BaileysStartupService extends ChannelStartupService {
       });
       task.start();
     }
+  }
+
+  private async saveOutgoingGroupReceipts(receipts: MessageUserReceiptUpdate[]) {
+    const self = new Set([this.client.user?.id, this.client.user?.lid].filter(Boolean).map(jidNormalizedUser));
+    type Receipt = { participant: string; status: string };
+    const messages = new Map<string, { remoteJid: string; keyId: string; receipts: Map<string, Receipt> }>();
+
+    for (const { key, receipt } of receipts) {
+      if (!key?.fromMe || !key.id || !isJidGroup(key.remoteJid) || !receipt?.userJid) continue;
+      const participant = jidNormalizedUser(receipt.userJid);
+      if (!participant || self.has(participant)) continue;
+
+      let deliveryStatus: string;
+      if (Number(receipt.playedTimestamp) > 0) deliveryStatus = 'PLAYED';
+      else if (Number(receipt.readTimestamp) > 0) deliveryStatus = 'READ';
+      else if (Number(receipt.receiptTimestamp) > 0) deliveryStatus = 'DELIVERY_ACK';
+      else continue;
+
+      const keyString = JSON.stringify([key.remoteJid, key.id]);
+      const message = messages.get(keyString) ?? {
+        remoteJid: key.remoteJid,
+        keyId: key.id,
+        receipts: new Map<string, Receipt>(),
+      };
+      message.receipts.set(JSON.stringify([participant, deliveryStatus]), { participant, status: deliveryStatus });
+      messages.set(keyString, message);
+    }
+
+    // The socket can return a receipt before the outgoing message has been committed.
+    for (const wait of [0, 300, 1200]) {
+      if (!messages.size) break;
+      if (wait) await delay(wait);
+      for (const [keyString, { remoteJid, keyId, receipts }] of messages) {
+        const stored = (await this.getMessage({ id: keyId }, true)) as { id?: string; key?: WAMessageKey };
+        if (!stored?.id) continue;
+        if (stored.key?.fromMe && stored.key.remoteJid === remoteJid && stored.key.id === keyId) {
+          const updates = Array.from(receipts.values(), ({ participant, status }) => ({
+            id: createHash('sha256')
+              .update(JSON.stringify([this.instanceId, stored.id, participant, status]))
+              .digest('hex'),
+            instanceId: this.instanceId,
+            messageId: stored.id,
+            keyId,
+            fromMe: true,
+            remoteJid,
+            participant,
+            status,
+          }));
+          await this.prismaRepository.messageUpdate.createMany({ data: updates, skipDuplicates: true });
+        }
+        messages.delete(keyString);
+      }
+    }
+    if (messages.size) this.logger.warn(`Group receipts without a stored outgoing message: ${messages.size}`);
   }
 
   private async updateMessagesReadedByTimestamp(remoteJid: string, timestamp?: number): Promise<number> {
