@@ -126,7 +126,13 @@ export class WAMonitoringService {
       },
     });
 
-    return instances;
+    // The persisted status is also the startup intent. Report the live socket without changing that intent.
+    return instances.map((instance) => {
+      if (instance.integration !== Integration.WHATSAPP_BAILEYS) return instance;
+      const state = this.waInstances[instance.name]?.connectionStatus?.state;
+      if (state !== 'open' && state !== 'connecting' && state !== 'close') return instance;
+      return { ...instance, connectionStatus: state };
+    });
   }
 
   public async instanceInfoById(instanceId?: string, number?: string) {
@@ -305,6 +311,32 @@ export class WAMonitoringService {
     }
 
     this.waInstances[instanceData.instanceName] = instance;
+    if (instanceData.integration === Integration.WHATSAPP_BAILEYS && instanceData.connectionStatus === 'open') {
+      this.checkStartupSession(instanceData.instanceName);
+    }
+  }
+
+  // A saved session can fail before the first open event, when the channel is still waiting for a QR.
+  private checkStartupSession(name: string, attempt = 0) {
+    const delays = [30000, 60000, 120000];
+    const channel = this.waInstances[name];
+    if (!channel?.client || attempt >= delays.length) return;
+    const client = channel.client;
+    setTimeout(async () => {
+      if (this.waInstances[name] !== channel || channel.client !== client || channel.endSession || channel.isDeleting)
+        return;
+      const status = channel.connectionStatus;
+      if (status?.state !== 'close' || ![408, 428, 500, 503, 515].includes(status.statusReason)) return;
+      if (!channel.instance?.authState?.state?.creds?.me?.id || channel.instance.wuid || channel.instance.qrcode?.count)
+        return;
+      this.logger.info('Retrying saved WhatsApp session after a transient startup failure, attempt ' + (attempt + 1));
+      try {
+        await channel.connectToWhatsapp();
+      } catch {
+        this.logger.warn('Saved WhatsApp session could not be resumed');
+      }
+      if (this.waInstances[name] === channel) this.checkStartupSession(name, attempt + 1);
+    }, delays[attempt]);
   }
 
   private async loadInstancesFromRedis() {
