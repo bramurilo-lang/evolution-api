@@ -323,10 +323,12 @@ export class WAMonitoringService {
     if (!channel?.client || attempt >= delays.length) return;
     const client = channel.client;
     setTimeout(async () => {
-      if (this.waInstances[name] !== channel || channel.client !== client || channel.endSession || channel.isDeleting) return;
+      if (this.waInstances[name] !== channel || channel.client !== client || channel.endSession || channel.isDeleting)
+        return;
       const status = channel.connectionStatus;
       if (status?.state !== 'close' || ![408, 428, 500, 503, 515].includes(status.statusReason)) return;
-      if (!channel.instance?.authState?.state?.creds?.me?.id || channel.instance.wuid || channel.instance.qrcode?.count) return;
+      if (!channel.instance?.authState?.state?.creds?.me?.id || channel.instance.wuid || channel.instance.qrcode?.count)
+        return;
       this.logger.info('Retrying saved WhatsApp session after a transient startup failure, attempt ' + (attempt + 1));
       try {
         await channel.connectToWhatsapp();
